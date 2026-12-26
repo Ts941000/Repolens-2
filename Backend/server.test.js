@@ -1,0 +1,92 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+
+test("GitHub session, Gemini Developer API, Chroma isolation and logout", async t => {
+    const origin = "http://localhost:5000";
+    Object.assign(process.env, {
+        APP_URL: origin, SESSION_SECRET: "x".repeat(48), GITHUB_CLIENT_ID: "client",
+        GITHUB_CLIENT_SECRET: "secret", GOOGLE_GENAI_USE_VERTEXAI: "true",
+        VECTOR_STORE: "chroma", CHROMA_URL: "https://chroma.test", CHROMA_TENANT: "tenant", CHROMA_DATABASE: "db"
+    });
+    delete process.env.VERCEL;
+    const server = require("./server").listen(0);
+    t.after(() => server.close());
+    const http = fetch;
+    let cookie = "", user = 1, collection, stored;
+    const call = (path, body, from = origin) => http("http://localhost:" + server.address().port + "/api/" + path, {
+        method: body ? "POST" : "GET", redirect: "manual",
+        headers: {cookie, origin: from, "Content-Type": "application/json"},
+        body: JSON.stringify(body)
+    });
+    const json = Response.json.bind(Response);
+    t.mock.method(global, "fetch", async (url, options) => {
+        const u = new URL(url);
+        if (u.hostname === "github.com") return json({access_token:"token"});
+        if (u.pathname === "/user") return json({id:user, login:"example"});
+        if (u.pathname.includes("/trees/")) return json({sha:"tree", tree:[{type:"blob",path:"a.js",sha:"file"}]});
+        if (u.pathname.includes("/blobs/")) return json({content:"YWJj"});
+        if (u.hostname === "api.github.com") return json({id:1,visibility:"public",owner:{login:"test"},default_branch:"main"});
+        const body = options.body && JSON.parse(options.body);
+        if (u.hostname === "generativelanguage.googleapis.com") {
+            assert.equal(new Headers(options.headers).get("x-goog-api-key"), process.env.GEMINI_API_KEY);
+            if (process.env.GEMINI_API_KEY === "bad") {
+                return json({error:{code:400,message:"API key not valid"}},{status:400});
+            }
+            if (body.requests) return json({embeddings:body.requests.map(() => ({values:Array(768).fill(1)}))});
+            return json({candidates:[{content:{parts:[{text:"answer"}]}}]});
+        }
+        if (u.hostname === "db.test") {
+            assert.equal(options.headers.apikey, "sb_secret_dummy");
+            if (u.pathname.endsWith("rl_allow")) return json(true);
+            if (u.pathname.endsWith("rl_store")) {
+                stored = body;
+                return new Response(null,{status:204});
+            }
+            assert.equal(u.pathname, "/rest/v1/rpc/rl_match");
+            assert.equal(JSON.parse(body.query_vector).length,768);
+            return json(body.uid === stored.uid && body.idx === stored.idx ? stored.items : []);
+        }
+        assert.equal(u.hostname, "chroma.test");
+        if (body?.name) collection = body.name;
+        if (!body && !u.pathname.endsWith(collection)) return json({}, {status:404});
+        if (body?.ids) stored = body;
+        if (body?.query_embeddings) return json({documents:[stored.documents],metadatas:[stored.metadatas],distances:[[0]]});
+        return json({id:"cid"});
+    });
+    async function login() {
+        const start = await call("auth/github");
+        const state = new URL(start.headers.get("location")).searchParams.get("state");
+        const cookies = res => res.headers.getSetCookie().map(c => c.split(";")[0]).join("; ");
+        cookie = cookies(start);
+        assert.equal((await call("auth/github/callback?code=x&state=no")).headers.get("location"), "/?login=failed");
+        const result = await call("auth/github/callback?code=x&state=" + state);
+        cookie = cookies(result);
+        assert.equal((await (await call("auth/me")).json()).id, user);
+    }
+    const repo = {repoUrl:"https://github.com/test/repo"};
+    for (const path of ["repositories","chat"]) assert.equal((await call(path,repo)).status,401);
+    await login();
+    assert.equal((await call("repositories", repo, "https://other.test")).status,403);
+    for (const key of ["", "bad"]) {
+        process.env.GEMINI_API_KEY = key;
+        assert.match((await (await call("repositories",repo)).json()).message,/GEMINI_API_KEY/);
+    }
+    process.env.GEMINI_API_KEY = "working";
+    const data = await (await call("repositories",repo)).json();
+    assert.ok(data.indexId, JSON.stringify(data));
+    assert.equal(data.indexedChunks,undefined);
+    const question = {indexId:data.indexId,question:"What?"};
+    assert.equal((await (await call("chat",question)).json()).answer,"answer");
+    const logout = await call("auth/logout",{});
+    assert.match(logout.headers.get("set-cookie"),/expires=Thu, 01 Jan 1970/i);
+    user++;
+    await login();
+    assert.equal((await call("chat",question)).status,502);
+    Object.assign(process.env, {VECTOR_STORE:"supabase", SUPABASE_URL:"https://db.test", SUPABASE_SECRET_KEY:"sb_secret_dummy"});
+    assert.equal((await call("repositories",repo)).status,200);
+    assert.equal((await (await call("chat",question)).json()).answer,"answer");
+    user++;
+    await login();
+    assert.equal((await call("chat",question)).status,404);
+});
+

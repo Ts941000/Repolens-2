@@ -1,51 +1,25 @@
+require("dotenv").config({path: __dirname + "/.env"});
 const express = require("express");
-const cors = require("cors");
-const dotenv = require("dotenv");
-
-dotenv.config();
-
-const cosineSimilarity = require("./cosine");
-const ai = require("./Gemini");
-const { generateEmbeddings, generateQueryEmbedding } = require("./Embeddings");
-
-let repositoryEmbeddings = [];
-
+const {createHash} = require("node:crypto");
+const {models, gemini} = require("./Gemini");
+const {collection, allow} = require("./storage");
 const app = express();
 
-// Middleware
-app.use(cors());
-app.use(express.json({ limit: "10mb" }));
+require("./auth")(app);
+app.use(express.json({limit: "256kb"}));
+if (!process.env.VERCEL) app.use(express.static(__dirname + "/../frontend"));
 
-// ==============================
-// Health Check Route
-// ==============================
-app.get("/api/health", async (req, res) => {
-    try {
-        const response = await ai.models.generateContent({
-            model: "gemini-flash-latest",
-            contents: "Say Connected"
-        });
+function failure(res, error) {
+    const message = /^(Gemini |GEMINI_API_KEY |Chroma |Configure SUPABASE_|Supabase request|Configure CHROMA_|Unable to fetch|GitHub API)/.test(error.message)
+        ? error.message : "Repository service unavailable. Check server connections and try again.";
+    console.error(message);
+    return res.status(502).json({success: false, message});
+}
 
-        return res.json({
-            success: true,
-            message: response.text
-        });
-    } catch (error) {
-        console.error(error);
-        return res.status(500).json({
-            success: false,
-            message: error.message
-        });
-    }
-});
-
-// ==============================
-// Repository Route
-// ==============================
 app.post("/api/repositories", async (req, res) => {
-    const { repoUrl } = req.body;
+    const { repoUrl } = req.body || {};
 
-    if (!repoUrl) {
+    if (typeof repoUrl !== "string") {
         return res.status(400).json({
             success: false,
             message: "Repository URL is required"
@@ -53,10 +27,10 @@ app.post("/api/repositories", async (req, res) => {
     }
 
     const match = repoUrl.match(
-        /^https?:\/\/github\.com\/([^/]+)\/([^/#?]+?)(?:\.git)?\/?(?:[?#].*)?$/
+        /^https?:\/\/github\.com\/([a-zA-Z0-9-]+)\/([a-zA-Z0-9_.-]+?)(?:\.git)?\/?(?:[?#].*)?$/
     );
 
-    if (!match) {
+    if (!match || /^\.+$/.test(match[2])) {
         return res.status(400).json({
             success: false,
             message: "Please enter a valid GitHub repository URL."
@@ -67,6 +41,8 @@ app.post("/api/repositories", async (req, res) => {
     const repo = match[2];
 
     try {
+        models();
+        if (!await allow(req.session.user.id, "index")) return res.status(429).json({message: "Daily limit reached. Try again tomorrow."});
         const githubHeaders = {
             "Accept": "application/vnd.github+json",
             ...(process.env.GITHUB_TOKEN && {
@@ -97,8 +73,10 @@ app.post("/api/repositories", async (req, res) => {
 
         const repoData = await githubResponse.json();
 
+        if (repoData.private || repoData.visibility !== "public") return res.status(403).json({message: "Only public repositories are supported."});
+
         const treeResponse = await fetch(
-            `https://api.github.com/repos/${owner}/${repo}/git/trees/${repoData.default_branch}?recursive=1`,
+            `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(repoData.default_branch)}?recursive=1`,
             { headers: githubHeaders }
         );
 
@@ -124,7 +102,7 @@ app.post("/api/repositories", async (req, res) => {
         ];
 
         const usefulFiles = allFiles.filter(file => {
-            if (file.type !== "blob") return false;
+            if (file.type !== "blob" || file.size > 100000 || /(?:lock\.json|\.min\.js)$/i.test(file.path)) return false;
             const path = file.path.toLowerCase();
             if (ignoredFolders.some(folder => path.startsWith(folder))) {
                 return false;
@@ -132,17 +110,18 @@ app.post("/api/repositories", async (req, res) => {
             return allowedExtensions.some(ext => path.endsWith(ext));
         });
 
-        const filesToProcess = usefulFiles.slice(0, 20);
-        const repositoryDocuments = [];
+        const priority = f => /^(readme\.md|package\.json|(?:src\/)?(?:index|app|main|server)\.\w+)$/i.test(f.path) ? 0 : 1;
+        const filesToProcess = usefulFiles.sort((a,b) => priority(a)-priority(b)).slice(0, 20);
+        let documents = 0;
         const repositoryChunks = [];
 
         for (const file of filesToProcess) {
             const fileResponse = await fetch(
-                `https://api.github.com/repos/${owner}/${repo}/contents/${file.path}`,
+                `https://api.github.com/repos/${owner}/${repo}/git/blobs/${file.sha}`,
                 { headers: githubHeaders }
             );
 
-            if (!fileResponse.ok) continue;
+            if (!fileResponse.ok) throw new Error("Unable to fetch GitHub file.");
 
             const fileData = await fileResponse.json();
             if (!fileData.content) continue;
@@ -152,13 +131,10 @@ app.post("/api/repositories", async (req, res) => {
                 "base64"
             ).toString("utf8");
 
-            repositoryDocuments.push({
-                path: file.path,
-                content: decodedContent
-            });
+            documents++;
 
-            const chunkSize = 800;
-            for (let i = 0; i < decodedContent.length; i += chunkSize) {
+            const chunkSize = 1500;
+            for (let i = 0; i < Math.min(decodedContent.length, chunkSize * 2); i += chunkSize) {
                 const slice = decodedContent.slice(i, i + chunkSize).trim();
                 if (slice) {
                     repositoryChunks.push({
@@ -169,7 +145,9 @@ app.post("/api/repositories", async (req, res) => {
             }
         }
 
-        repositoryEmbeddings = await generateEmbeddings(repositoryChunks);
+        if (!repositoryChunks.length) return res.status(422).json({message: "No supported source files found."});
+        const indexId = createHash("sha256").update("v2:" + repoData.id + ":" + treeData.sha).digest("hex");
+        await collection(req.session.user.id, indexId).index(repositoryChunks);
 
         return res.status(200).json({
             success: true,
@@ -186,17 +164,13 @@ app.post("/api/repositories", async (req, res) => {
             },
             totalFiles: allFiles.length,
             usefulFiles: usefulFiles.length,
-            documents: repositoryDocuments.length,
+            documents,
             chunks: repositoryChunks.length,
-            embeddings: repositoryEmbeddings.length,
-            indexedChunks: repositoryEmbeddings
+            embeddings: repositoryChunks.length,
+            indexId
         });
     } catch (error) {
-        console.error("Repository Analysis Error:", error);
-        return res.status(500).json({
-            success: false,
-            message: error.message
-        });
+        return failure(res, error);
     }
 });
 
@@ -205,41 +179,17 @@ app.post("/api/repositories", async (req, res) => {
 // ==============================
 app.post("/api/chat", async (req, res) => {
     try {
-        const {
-            question,
-            history = [],
-            indexedChunks = []
-        } = req.body;
-
-        if (!question) {
-            return res.status(400).json({
-                success: false,
-                message: "Question is required"
-            });
+        const {question, history = [], indexId} = req.body || {};
+        if (typeof question !== "string" || !question.trim() || question.length > 8000 ||
+            typeof indexId !== "string" || !/^[a-f0-9]{64}$/.test(indexId) || !Array.isArray(history) ||
+            history.length > 10 || history.some(m => !["user","assistant"].includes(m?.role) ||
+                typeof m.content !== "string" || m.content.length > 8000)) {
+            return res.status(400).json({message: "Provide a valid question and repository index."});
         }
-
-        // Use warm in-memory cache if available, otherwise fall back to client-supplied chunks (for Vercel cold starts)
-        const activeEmbeddings =
-            repositoryEmbeddings.length > 0 ? repositoryEmbeddings : indexedChunks;
-
-        if (!activeEmbeddings || activeEmbeddings.length === 0) {
-            return res.status(400).json({
-                success: false,
-                message: "Analyze a repository first."
-            });
-        }
-
-        const questionEmbedding = await generateQueryEmbedding(question);
-
-        const scoredChunks = activeEmbeddings.map(chunk => ({
-            path: chunk.path,
-            content: chunk.content,
-            score: cosineSimilarity(questionEmbedding, chunk.embedding)
-        }));
-
-        scoredChunks.sort((a, b) => b.score - a.score);
-        const topChunks = scoredChunks.slice(0, 5);
-
+        models();
+        if (!await allow(req.session.user.id, "chat")) return res.status(429).json({message: "Daily question limit reached. Try again tomorrow."});
+        const topChunks = await collection(req.session.user.id, indexId).search(question);
+        if (!topChunks.length) return res.status(404).json({message: "Index unavailable. Analyze the repository again."});
         const context = topChunks
             .map(chunk => `FILE: ${chunk.path}\n\n${chunk.content}`)
             .join("\n\n--------------------------\n\n");
@@ -282,22 +232,19 @@ Current Question:
 ${question}
 `;
 
-        const aiResponse = await ai.models.generateContent({
+        const aiResponse = await gemini(client => client.generateContent({
             model: "gemini-flash-latest",
+            config: {maxOutputTokens: 2048},
             contents: prompt
-        });
+        }));
 
         return res.json({
             success: true,
-            answer: aiResponse.text,
-            chunks: topChunks
+            answer: aiResponse.text || "No answer returned. Try rephrasing your question.",
+            chunks: topChunks.map(({path, score}) => ({path, score}))
         });
     } catch (error) {
-        console.error(error);
-        return res.status(500).json({
-            success: false,
-            message: error.message
-        });
+        return failure(res, error);
     }
 });
 
