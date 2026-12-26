@@ -5,7 +5,7 @@ async function rpc(name, body) {
     const {SUPABASE_URL, SUPABASE_SECRET_KEY} = process.env;
     if (!SUPABASE_URL || !SUPABASE_SECRET_KEY) throw new Error("Configure SUPABASE_URL and SUPABASE_SECRET_KEY.");
     const response = await fetch(SUPABASE_URL.replace(/\/$/, "") + "/rest/v1/rpc/rl_" + name, {
-        method: "POST",
+        method: "POST", redirect:"error",
         headers: {apikey: SUPABASE_SECRET_KEY, "Content-Type": "application/json"},
         body: JSON.stringify(body), signal: AbortSignal.timeout(15000)
     });
@@ -30,7 +30,9 @@ function collection(uid, idx) {
 
 async function allow(uid, operation) {
     if (process.env.VECTOR_STORE === "chroma") return true;
-    return await rpc("allow", {uid, operation}) === true;
+    const allowed = await rpc("allow", {uid, operation});
+    if (typeof allowed !== "boolean") throw new Error("Invalid quota response");
+    return allowed;
 }
 
 module.exports = {collection, allow};

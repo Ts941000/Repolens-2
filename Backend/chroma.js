@@ -12,7 +12,7 @@ function collection(userId, indexId) {
 
     async function request(path, body) {
         const response = await fetch(base + path, {
-            method: body ? "POST" : "GET",
+            redirect:"error", method: body ? "POST" : "GET",
             headers: {"Content-Type": "application/json",
                 ...(CHROMA_API_KEY && {"x-chroma-token": CHROMA_API_KEY})},
             body: JSON.stringify(body), signal: AbortSignal.timeout(15000)

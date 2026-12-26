@@ -22,8 +22,8 @@
 <div class="label">CODE EXPLORER</div>
 <h1>Find your way<br>through <em>code.</em></h1>
 <p>Ask a question about a public GitHub repository. Find matching code excerpts and open the files behind them.</p>
-<a class="primary" href="/api/auth/github"><svg><use href="#github"/></svg>Continue with GitHub <b>→</b></a>
-<small id="status" role="status">Checking your session…</small>
+<a hidden id="loginButton" class="primary" href="/api/auth/github"><svg><use href="#github"/></svg>Continue with GitHub <b>→</b></a>
+<small id="status" role="status">Checking your session…</small><button id="retry" hidden>Retry connection</button>
 </div>
 <div class="preview" aria-label="Example repository question and answer">
 <div class="window"><div class="bar"><i></i><i></i><i></i><strong>example / storefront</strong></div>
@@ -39,7 +39,7 @@
 <section id="home" hidden>
 <div class="label">WORKSPACE</div><h2>Explore a repository</h2>
 <p>Paste a public GitHub URL to start asking questions.</p>
-<form id="analyze"><svg><use href="#github"/></svg><input id="url" aria-label="GitHub repository URL" required placeholder="github.com/owner/repository" autocomplete="off"><button class="primary">Analyze →</button></form>
+<form id="analyze"><svg><use href="#github"/></svg><input id="url" maxlength="2048" aria-label="GitHub repository URL" required placeholder="github.com/owner/repository" autocomplete="off"><button class="primary">Analyze →</button></form>
 <small>Up to 20 files per analysis · 5 analyses and 25 questions per day</small>
 <p id="progress" role="status"></p>
 <h3>Try a project</h3><div id="samples"></div>

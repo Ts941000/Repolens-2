@@ -4,6 +4,7 @@
   "description": "RepoLens Backend API",
   "main": "server.js",
   "scripts": {
+    "test": "node --test server.test.js",
     "start": "node server.js",
     "dev": "nodemon server.js"
   },

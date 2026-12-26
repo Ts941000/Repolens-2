@@ -3,10 +3,19 @@ const el = id => document.getElementById(id);
 let current, recentKey, historyItems = [];
 
 async function api(path, body) {
-    const response = await fetch("/api/" + path, body === undefined ? {} : {
-        method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify(body)
-    });
+    let response;
+    try {
+        response = await fetch("/api/" + path, {
+            signal: AbortSignal.timeout(path === "repositories" ? 80000 : 65000),
+            ...(body === undefined ? {} : {
+                method: "POST", headers: {"Content-Type": "application/json"},
+                body: JSON.stringify(body)
+            })
+        });
+    } catch (error) {
+        throw new Error(error.name === "TimeoutError" ? "Request timed out. Please retry." :
+            "Connection lost. Check your network and try again.");
+    }
     if (response.status === 401) {
         if (path === "auth/me") return null;
         location.replace("/");
@@ -26,7 +35,7 @@ function show(id) {
 function recent() {
     try {
         const items = JSON.parse(localStorage.getItem(recentKey));
-        return Array.isArray(items) ? items : [];
+        return Array.isArray(items) ? items.filter(n => typeof n === "string" && /^[\w.-]+\/[\w.-]+$/.test(n)).slice(0,5) : [];
     } catch { return []; }
 }
 
@@ -47,10 +56,12 @@ function choices(id, names) {
 async function start() {
     const user = await api("auth/me");
     if (!user) {
+        el("loginButton").hidden = false;
         el("status").textContent = location.search.includes("login=failed")
             ? "Sign-in failed. Please try again." : "Free to use · No private repository access";
         return;
     }
+    if (!user.login || !user.id) throw new Error("Could not verify your session.");
     recentKey = "repolens.recent." + user.id;
     el("profile").href = "https://github.com/" + encodeURIComponent(user.login);
     el("profile").querySelector("span").textContent = "@" + user.login;
@@ -63,10 +74,13 @@ async function start() {
 }
 
 el("logout").onclick = async () => {
+    const button = el("logout");
+    button.disabled = true;
+    button.textContent = "Signing out…";
     try {
         await api("auth/logout", {});
         location.replace("/");
-    } catch { alert("Logout failed. Please retry."); }
+    } catch { button.disabled = false; button.textContent = "Retry logout"; }
 };
 
 el("analyze").onsubmit = async event => {
@@ -74,14 +88,25 @@ el("analyze").onsubmit = async event => {
     const button = el("analyze").querySelector("button");
     if (button.disabled) return;
     const repoUrl = el("url").value.trim().replace(/^github\.com\//i, "https://github.com/");
-    button.disabled = true;
+    if (!repoUrl) {
+        el("progress").textContent = "Enter a repository URL or choose a project below.";
+        return;
+    }
+    const setBusy = busy => {
+        el("home").querySelectorAll("button, input").forEach(control => { control.disabled = busy; });
+        button.textContent = busy ? "Analyzing…" : "Analyze →";
+    };
+    setBusy(true);
     el("progress").textContent = "Reading source files and indexing excerpts…";
     try {
         current = await api("repositories", {repoUrl});
-        const {fullName, githubUrl} = current.repository;
+        const {fullName, githubUrl} = current.repository || {};
+        if (!fullName || !current.indexId || githubUrl !== "https://github.com/" + fullName) {
+            throw new Error("Incomplete repository data. Please retry.");
+        }
         el("repo").textContent = fullName + " ↗";
         el("repo").href = githubUrl;
-        el("coverage").textContent = current.documents + " files sampled · " + current.chunks + " excerpts · Answers use this sample only.";
+        el("coverage").textContent = current.documents + " files sampled · " + current.chunks + " excerpts · Answers use this sample only." + (current.truncated ? " GitHub returned a partial file list." : "");
         historyItems = [];
         el("messages").replaceChildren();
         answer("What would you like to know about " + fullName + "?", []);
@@ -94,7 +119,7 @@ el("analyze").onsubmit = async event => {
         show("chat");
         el("question").focus();
     } catch (error) { el("progress").textContent = error.message; }
-    finally { button.disabled = false; }
+    finally { setBusy(false); }
 };
 
 function message(role, text) {
@@ -119,7 +144,7 @@ function answer(text, chunks) {
         link.target = "_blank";
         link.rel = "noopener noreferrer";
         link.href = current.repository.githubUrl + "/blob/" +
-            current.repository.defaultBranch + "/" + path.split("/").map(encodeURIComponent).join("/");
+            current.repository.defaultBranch.split("/").map(encodeURIComponent).join("/") + "/" + path.split("/").map(encodeURIComponent).join("/");
         link.textContent = "↗ " + path;
         block.append(link);
     }
@@ -136,23 +161,27 @@ el("ask").onsubmit = async event => {
     event.preventDefault();
     const input = el("question");
     const question = input.value.trim();
-    if (!question || input.disabled) return;
+    if (input.disabled) return;
+    if (!question) { input.value = ""; input.reportValidity(); return; }
     const submit = el("ask").querySelector("button");
     el("suggestions").hidden = true;
     input.disabled = submit.disabled = el("back").disabled = true;
+    submit.textContent = "Waiting…";
     input.value = "";
     message("user", question);
     const pending = message("assistant", "Checking source files…");
     pending.scrollIntoView({block: "center"});
     try {
         const result = await api("chat", {question, indexId: current.indexId, history: historyItems.slice(-8)});
-        answer(result.answer, result.chunks);
+        if (typeof result.answer !== "string" || !result.answer.trim()) throw new Error("No answer returned. Please retry.");
+        answer(result.answer, Array.isArray(result.chunks) ? result.chunks : []);
         historyItems.push({role:"user", content:question}, {role:"assistant", content:result.answer.slice(0, 6000)});
     } catch (error) {
         answer(error.message, []);
         input.value = question;
     } finally {
         pending.remove();
+        submit.textContent = "Send ↑";
         input.disabled = submit.disabled = el("back").disabled = false;
         input.focus({preventScroll:true});
         el("messages").lastChild.scrollIntoView({block:"nearest"});
@@ -160,4 +189,8 @@ el("ask").onsubmit = async event => {
 };
 
 window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
-start().catch(error => { el("status").textContent = error.message; });
+start().catch(error => {
+    el("status").textContent = error.message;
+    el("retry").hidden = false;
+});
+el("retry").onclick = () => location.reload();

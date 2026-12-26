@@ -1,4 +1,4 @@
-require("dotenv").config({path: __dirname + "/.env"});
+require("dotenv").config({quiet:true, path: __dirname + "/.env"});
 const express = require("express");
 const {createHash} = require("node:crypto");
 const {groq, excerpts} = require("./free");
@@ -6,32 +6,45 @@ const {gemini} = require("./Gemini");
 const {collection, allow} = require("./storage");
 const app = express();
 
+app.disable("x-powered-by");
 require("./auth")(app);
-app.use(express.json({limit: "256kb"}));
+app.use("/api", express.json({limit:"128kb", inflate:false}));
 if (!process.env.VERCEL) app.use(express.static(__dirname + "/../frontend"));
 
 function failure(res, error) {
     const message = /^(Gemini |GEMINI_API_KEY |Chroma |Configure SUPABASE_|Supabase request|Configure CHROMA_|Unable to fetch|GitHub API)/.test(error.message)
         ? error.message : "Repository service unavailable. Check server connections and try again.";
     console.error(message);
+    if (error.name === "TimeoutError" || error.name === "AbortError") return res.status(504).json({message:"Service timed out. Try again shortly."});
+    if (error.status === 429) return res.status(429).json({message:"Request limit reached. Try again later."});
     return res.status(502).json({success: false, message});
+}
+
+async function github(path, headers, signal) {
+    const response = await fetch("https://api.github.com/repos/" + path, {
+        headers, signal: AbortSignal.any([signal, AbortSignal.timeout(10000)])
+    });
+    if (response.status === 429 || (response.status === 403 && response.headers.get("x-ratelimit-remaining") === "0")) {
+        throw Object.assign(new Error("GitHub API rate limit reached."), {status:429});
+    }
+    return response;
 }
 
 app.post("/api/repositories", async (req, res) => {
     const { repoUrl } = req.body || {};
 
-    if (typeof repoUrl !== "string") {
+    if (typeof repoUrl !== "string" || repoUrl.length > 2048) {
         return res.status(400).json({
             success: false,
             message: "Repository URL is required"
         });
     }
 
-    const match = repoUrl.match(
-        /^https?:\/\/github\.com\/([a-zA-Z0-9-]+)\/([a-zA-Z0-9_.-]+?)(?:\.git)?\/?(?:[?#].*)?$/
+    const match = repoUrl.trim().match(
+        /^https?:\/\/github\.com\/([a-zA-Z0-9-]+)\/([a-zA-Z0-9_.-]+?)(?:\.git)?\/?(?:[?#].*)?$/i
     );
 
-    if (!match || /^\.+$/.test(match[2])) {
+    if (!match || match[1].length > 39 || match[2].length > 100 || /^\.+$/.test(match[2])) {
         return res.status(400).json({
             success: false,
             message: "Please enter a valid GitHub repository URL."
@@ -43,18 +56,17 @@ app.post("/api/repositories", async (req, res) => {
 
     try {
         if (!await allow(req.session.user.id, "index")) return res.status(429).json({message: "Daily limit reached. Try again tomorrow."});
+        const githubToken = process.env.GITHUB_TOKEN?.trim();
         const githubHeaders = {
             "Accept": "application/vnd.github+json",
-            ...(process.env.GITHUB_TOKEN && {
-                Authorization: `Bearer ${process.env.GITHUB_TOKEN}`
+            ...(githubToken && {
+                Authorization: `Bearer ${githubToken}`
             })
         };
 
-        const githubResponse = await fetch(
-            `https://api.github.com/repos/${owner}/${repo}`,
-            { headers: githubHeaders }
-        );
-
+        const signal = AbortSignal.timeout(35000);
+        const base = owner + "/" + repo;
+        const githubResponse = await github(base, githubHeaders, signal);
         if (!githubResponse.ok) {
             if (githubResponse.status === 404) {
                 return res.status(404).json({
@@ -65,7 +77,7 @@ app.post("/api/repositories", async (req, res) => {
             if (githubResponse.status === 403) {
                 return res.status(403).json({
                     success: false,
-                    message: "GitHub API rate limit exceeded."
+                    message: "GitHub declined access to this repository."
                 });
             }
             throw new Error("GitHub API request failed");
@@ -75,16 +87,15 @@ app.post("/api/repositories", async (req, res) => {
 
         if (repoData.private || repoData.visibility !== "public") return res.status(403).json({message: "Only public repositories are supported."});
 
-        const treeResponse = await fetch(
-            `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(repoData.default_branch)}?recursive=1`,
-            { headers: githubHeaders }
-        );
-
+        if (!Number.isSafeInteger(repoData.id) || !repoData.default_branch || !repoData.full_name || !repoData.owner?.login || repoData.html_url !== "https://github.com/" + repoData.full_name) throw new Error("GitHub API returned incomplete data.");
+        const treeResponse = await github(base + "/git/trees/" + encodeURIComponent(repoData.default_branch) + "?recursive=1", githubHeaders, signal);
+        if (treeResponse.status === 409) return res.status(422).json({message:"This repository is empty."});
         if (!treeResponse.ok) {
             throw new Error("Unable to fetch repository tree");
         }
 
         const treeData = await treeResponse.json();
+        if (!Array.isArray(treeData.tree) || !treeData.sha) throw new Error("GitHub API returned an incomplete tree.");
         const allFiles = treeData.tree;
 
         const ignoredFolders = [
@@ -102,9 +113,9 @@ app.post("/api/repositories", async (req, res) => {
         ];
 
         const usefulFiles = allFiles.filter(file => {
-            if (file.type !== "blob" || file.size > 100000 || /(?:lock\.json|\.min\.js)$/i.test(file.path)) return false;
+            if (!file?.sha || typeof file.path !== "string" || file.mode === "120000" || file.type !== "blob" || file.size > 100000 || /(?:lock\.json|\.min\.js)$/i.test(file.path)) return false;
             const path = file.path.toLowerCase();
-            if (ignoredFolders.some(folder => path.startsWith(folder))) {
+            if (ignoredFolders.some(folder => ("/" + path).includes("/" + folder))) {
                 return false;
             }
             return allowedExtensions.some(ext => path.endsWith(ext));
@@ -112,41 +123,28 @@ app.post("/api/repositories", async (req, res) => {
 
         const priority = f => /^(readme\.md|package\.json|(?:src\/)?(?:index|app|main|server)\.\w+)$/i.test(f.path) ? 0 : 1;
         const filesToProcess = usefulFiles.sort((a,b) => priority(a)-priority(b)).slice(0, 20);
-        let documents = 0;
+        // Bound concurrency and retain deterministic chunk ordering on repeated upserts.
         const repositoryChunks = [];
-
-        for (const file of filesToProcess) {
-            const fileResponse = await fetch(
-                `https://api.github.com/repos/${owner}/${repo}/git/blobs/${file.sha}`,
-                { headers: githubHeaders }
-            );
-
-            if (!fileResponse.ok) throw new Error("Unable to fetch GitHub file.");
-
-            const fileData = await fileResponse.json();
-            if (!fileData.content) continue;
-
-            const decodedContent = Buffer.from(
-                fileData.content,
-                "base64"
-            ).toString("utf8");
-
-            documents++;
-
-            const chunkSize = 1500;
-            for (let i = 0; i < Math.min(decodedContent.length, chunkSize * 2); i += chunkSize) {
-                const slice = decodedContent.slice(i, i + chunkSize).trim();
-                if (slice) {
-                    repositoryChunks.push({
-                        path: file.path,
-                        content: slice
-                    });
-                }
+        let documents = 0;
+        async function loadFile(file) {
+            const response = await github(base + "/git/blobs/" + encodeURIComponent(file.sha), githubHeaders, signal);
+            if (!response.ok) throw new Error("Unable to fetch a source file. Retry analysis.");
+            const data = await response.json();
+            if (typeof data.content !== "string") throw new Error("GitHub API returned incomplete file data.");
+            const text = Buffer.from(data.content, "base64").toString("utf8");
+            if (text.includes("\0")) return [];
+            return [text.slice(0,1500), text.slice(1500,3000)].map(part => part.toWellFormed().trim())
+                .filter(Boolean).map(content => ({path:file.path, content}));
+        }
+        for (let i = 0; i < filesToProcess.length; i += 4) {
+            const batch = await Promise.all(filesToProcess.slice(i, i+4).map(loadFile));
+            for (const parts of batch) {
+                if (parts.length) documents++;
+                repositoryChunks.push(...parts);
             }
         }
-
         if (!repositoryChunks.length) return res.status(422).json({message: "No supported source files found."});
-        const indexId = createHash("sha256").update((process.env.GEMINI_API_KEY?.trim() ? "v2:" : "lexical1:") + repoData.id + ":" + treeData.sha).digest("hex");
+        const indexId = createHash("sha256").update((process.env.GEMINI_API_KEY?.trim() ? "v3:" : "lexical2:") + repoData.id + ":" + treeData.sha).digest("hex");
         await collection(req.session.user.id, indexId).index(repositoryChunks);
 
         return res.status(200).json({
@@ -162,6 +160,7 @@ app.post("/api/repositories", async (req, res) => {
                 defaultBranch: repoData.default_branch,
                 githubUrl: repoData.html_url
             },
+            truncated: !!treeData.truncated,
             totalFiles: allFiles.length,
             usefulFiles: usefulFiles.length,
             documents,
@@ -180,7 +179,7 @@ app.post("/api/repositories", async (req, res) => {
 app.post("/api/chat", async (req, res) => {
     try {
         const {question, history = [], indexId} = req.body || {};
-        if (typeof question !== "string" || !question.trim() || question.length > 8000 ||
+        if (typeof question !== "string" || !question.trim() || question.length > 2000 || question.includes("\0") ||
             typeof indexId !== "string" || !/^[a-f0-9]{64}$/.test(indexId) || !Array.isArray(history) ||
             history.length > 10 || history.some(m => !["user","assistant"].includes(m?.role) ||
                 typeof m.content !== "string" || m.content.length > 8000)) {
@@ -188,6 +187,7 @@ app.post("/api/chat", async (req, res) => {
         }
         if (!await allow(req.session.user.id, "chat")) return res.status(429).json({message: "Daily question limit reached. Try again tomorrow."});
         const topChunks = await collection(req.session.user.id, indexId).search(question);
+        if (!Array.isArray(topChunks) || topChunks.some(c => typeof c?.path !== "string" || typeof c.content !== "string")) throw new Error("Invalid search result");
         if (!topChunks.length) return res.status(404).json({message: "Index unavailable. Analyze the repository again."});
         const context = topChunks
             .map(chunk => `FILE: ${chunk.path}\n\n${chunk.content}`)
@@ -239,11 +239,11 @@ ${question}
             model: "gemini-flash-latest",
             config: {maxOutputTokens: 2048},
             contents: prompt
-        }));
+        })).catch(() => null);
 
         return res.json({
             success: true,
-            answer: aiResponse.text || "No answer returned. Try rephrasing your question.",
+            answer: aiResponse?.text || excerpts(topChunks),
             chunks: topChunks.map(({path, score}) => ({path, score}))
         });
     } catch (error) {
@@ -251,15 +251,14 @@ ${question}
     }
 });
 
-// ==============================
-// Start Server (local dev) & Export App (Vercel serverless)
-// ==============================
-const PORT = process.env.PORT || 5000;
+app.use("/api", (req,res) => res.status(404).json({message:"Unknown API route."}));
+app.use((err,req,res,next) => {
+    if (res.headersSent) return next(err);
+    const status = [400,413,415].includes(err.status) ? err.status : 500;
+    if (status === 500) console.error("Unhandled request failure", err.name);
+    res.status(status).json({message:status === 500 ? "Unexpected server error." :
+        status === 413 ? "Request too large." : "Send a valid JSON request."});
+});
 
-if (require.main === module) {
-    app.listen(PORT, () => {
-        console.log(`RepoLens server running on port ${PORT}`);
-    });
-}
-
+if (require.main === module) app.listen(process.env.PORT || 5000);
 module.exports = app;

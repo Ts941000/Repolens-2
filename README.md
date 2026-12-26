@@ -152,3 +152,11 @@ It helps the project reach more developers.
 ### Built with ❤️ using Node.js, Express, GitHub API and Gemini
 
 </div>
+## Verification before release
+
+From Backend run npm ci and npm test. From tests run npm ci, then run the following from the project root:
+
+    node tests/db.mjs
+    node tests/test.js
+
+Set CHROME_PATH to a Chrome executable if it is outside the standard Windows location. Browser tests mock the API and use a temporary browser profile. Database tests use an isolated local PostgreSQL instance. Preview deployments need their own APP_URL, OAuth callback and test credentials for live sign-in. Missing configuration disables API access. Use a separate test database and keep production secrets out of previews.

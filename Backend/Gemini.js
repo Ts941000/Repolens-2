@@ -3,7 +3,7 @@ const { GoogleGenAI } = require("@google/genai");
 function models() {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey) throw new Error("GEMINI_API_KEY is missing. Configure it and redeploy.");
-    return new GoogleGenAI({ apiKey, vertexai: false }).models;
+    return new GoogleGenAI({ apiKey, vertexai: false, httpOptions: {timeout: 20000} }).models;
 }
 
 async function gemini(operation) {
