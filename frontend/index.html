@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>RepoLens — Explore GitHub repositories with AI</title>
+<title>RepoLens — Explore public GitHub repositories</title>
 <meta name="description" content="Find your way around public GitHub projects. Ask questions about the code and follow the answer back to source files.">
 <meta property="og:title" content="RepoLens — Understand a GitHub repository">
 <meta property="og:description" content="Ask questions about public code and open the source behind each answer.">
@@ -21,7 +21,7 @@
 <div class="intro">
 <div class="label">CODE EXPLORER</div>
 <h1>Find your way<br>through <em>code.</em></h1>
-<p>Ask a question about a public GitHub repository. Get an explanation and open the files behind it.</p>
+<p>Ask a question about a public GitHub repository. Find matching code excerpts and open the files behind them.</p>
 <a class="primary" href="/api/auth/github"><svg><use href="#github"/></svg>Continue with GitHub <b>→</b></a>
 <small id="status" role="status">Checking your session…</small>
 </div>
@@ -33,7 +33,7 @@
 <img src="/mark.svg" alt=""> <strong>RepoLens</strong>
 <p>The cart button calls <code>addItem()</code> in the store. It updates the item count, then sends the new cart to the server.</p>
 <div class="source">↗ &nbsp; src/store/cart.ts</div><div class="source">↗ &nbsp; src/api.ts</div>
-</div></div><small>Illustrative example</small>
+</div></div><small>Example with optional AI summaries</small>
 </div>
 </section>
 <section id="home" hidden>
@@ -53,5 +53,5 @@
 <form id="ask"><input id="question" aria-label="Your question" required maxlength="2000" placeholder="Ask about this code…" autocomplete="off"><button class="primary">Send ↑</button></form>
 </section>
 </main>
-<footer><span>RepoLens · Public code only</span><details><summary>Data &amp; privacy</summary><p>GitHub supplies your account ID and username. RepoLens stores code excerpts in Supabase and removes older indexes on activity after seven days. Recent repository names stay in this browser. Questions and code go to Google Gemini’s free tier and may be used to improve its products. Keep secrets and personal information out of prompts. Verify AI answers against the source.</p></details></footer>
+<footer><span>RepoLens · Public code only</span><details><summary>Data &amp; privacy</summary><p>GitHub supplies your account ID and username. RepoLens stores code excerpts in Supabase and limits searches to the last seven days. Recent repository names stay in this browser. When AI is enabled, questions and code may go to Groq or Google Gemini. Keep secrets and personal information out of prompts. Verify AI answers against the source.</p></details></footer>
 </body></html>

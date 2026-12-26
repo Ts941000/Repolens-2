@@ -35,6 +35,7 @@ test("GitHub session, Gemini Developer API, Chroma isolation and logout", async 
             if (body.requests) return json({embeddings:body.requests.map(() => ({values:Array(768).fill(1)}))});
             return json({candidates:[{content:{parts:[{text:"answer"}]}}]});
         }
+        if (u.hostname === "api.groq.com") return json({choices:[{message:{content:"Groq answer"}}]});
         if (u.hostname === "db.test") {
             assert.equal(options.headers.apikey, "sb_secret_dummy");
             if (u.pathname.endsWith("rl_allow")) return json(true);
@@ -67,7 +68,7 @@ test("GitHub session, Gemini Developer API, Chroma isolation and logout", async 
     for (const path of ["repositories","chat"]) assert.equal((await call(path,repo)).status,401);
     await login();
     assert.equal((await call("repositories", repo, "https://other.test")).status,403);
-    for (const key of ["", "bad"]) {
+    for (const key of ["bad"]) {
         process.env.GEMINI_API_KEY = key;
         assert.match((await (await call("repositories",repo)).json()).message,/GEMINI_API_KEY/);
     }
@@ -88,5 +89,14 @@ test("GitHub session, Gemini Developer API, Chroma isolation and logout", async 
     user++;
     await login();
     assert.equal((await call("chat",question)).status,404);
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GROQ_API_KEY;
+    const free = await (await call("repositories",repo)).json();
+    assert.notEqual(free.indexId, data.indexId);
+    assert.equal(stored.items[0].embedding.length,768);
+    const search = {indexId:free.indexId,question:"abc"};
+    assert.match((await (await call("chat",search)).json()).answer,/Source search.*[\s\S]*abc/);
+    process.env.GROQ_API_KEY = "dummy";
+    assert.equal((await (await call("chat",search)).json()).answer,"Groq answer");
 });
 

@@ -33,7 +33,7 @@ RepoLens analyzes the repository, indexes important source files, performs seman
 - 📄 Multi-file source code extraction
 - ✂️ Intelligent code chunking
 - 🧠 Semantic Retrieval (RAG)
-- 🤖 Gemini-powered repository Q&A
+- 🤖 Source search with optional Groq or Gemini Q&A
 - ⚡ Fast GitHub API integration
 - 🎨 Modern responsive UI
 - 🔒 Secure API key management using `.env`
@@ -101,7 +101,7 @@ RepoLens analyzes the repository, indexes important source files, performs seman
 Use a personal, noncommercial Vercel Hobby project with the repository root as the project directory. Use Node 22 or 24. Run npm ci and node --test server.test.js from Backend/. The test mocks external APIs.
 
 1. Register a GitHub OAuth app with homepage https://repolens-2.vercel.app and callback https://repolens-2.vercel.app/api/auth/github/callback.
-2. Create a free Gemini API key in Google AI Studio. Leave billing disabled.
+2. Skip AI credentials for local keyword vector search with excerpt answers. Optionally add a Groq Free API key for generated explanations.
 3. Create a dedicated Supabase Free project. In SQL Editor run [Backend/supabase.sql](Backend/supabase.sql). Use the project URL and a server-side secret API key (sb_secret_...). Do not use an anon or publishable key.
 4. In Vercel add these server variables to Production and redeploy.
 
@@ -111,7 +111,8 @@ Use a personal, noncommercial Vercel Hobby project with the repository root as t
 | GITHUB_CLIENT_ID | OAuth client ID |
 | GITHUB_CLIENT_SECRET | OAuth client secret |
 | SESSION_SECRET | A stable random 32-byte value, generated below |
-| GEMINI_API_KEY | AI Studio API key |
+| GROQ_API_KEY | Optional Groq key for AI summaries |
+| GEMINI_API_KEY | Optional Gemini key overrides Groq and lexical retrieval |
 | SUPABASE_URL | Project URL including https:// |
 | SUPABASE_SECRET_KEY | Supabase secret key |
 | GITHUB_TOKEN | Optional read-only public repository token to increase GitHub API limits |
@@ -122,7 +123,7 @@ For local development use Backend/.env, APP_URL=http://localhost:5000 and a sepa
 
 ## Limits and data
 
-Signed cookies expire after eight hours. The OAuth access token is discarded after reading the GitHub profile. Public repository sampling covers at most 20 supported files under 100 KB each and the first 3000 characters per file. Questions use the closest five excerpts. Each GitHub account gets five analysis attempts and 25 question attempts per database day. Provider quotas also apply. Old indexes are cleaned up on activity after seven days. Gemini free-tier data may be used for product improvement.
+Signed cookies expire after eight hours. The OAuth access token is discarded after reading the GitHub profile. Public repository sampling covers at most 20 supported files under 100 KB each and the first 3000 characters per file. Questions use the closest five excerpts. Each GitHub account gets five analysis attempts and 25 question attempts per database day. Provider quotas also apply. Search excludes indexes older than seven days. The setup performs no deletions. Review database size and manage retention separately. Gemini free-tier data may be used for product improvement.
 
 Optional external open-source Chroma v2 support uses VECTOR_STORE=chroma, CHROMA_URL, CHROMA_TENANT, CHROMA_DATABASE and CHROMA_API_KEY (x-chroma-token). This bypasses Supabase quotas and cleanup. Configure limits and retention separately before using that mode publicly.
 

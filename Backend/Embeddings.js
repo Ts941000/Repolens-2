@@ -1,6 +1,8 @@
+const {lexical} = require("./free");
 const { gemini } = require("./Gemini");
 
 module.exports = async function embed(texts) {
+    if (!process.env.GEMINI_API_KEY?.trim()) return texts.map(lexical);
     const result = await gemini(client => client.embedContent({
         model: "gemini-embedding-2",
         contents: texts.map(text => ({parts: [{text}]})),

@@ -1,7 +1,8 @@
 require("dotenv").config({path: __dirname + "/.env"});
 const express = require("express");
 const {createHash} = require("node:crypto");
-const {models, gemini} = require("./Gemini");
+const {groq, excerpts} = require("./free");
+const {gemini} = require("./Gemini");
 const {collection, allow} = require("./storage");
 const app = express();
 
@@ -41,7 +42,6 @@ app.post("/api/repositories", async (req, res) => {
     const repo = match[2];
 
     try {
-        models();
         if (!await allow(req.session.user.id, "index")) return res.status(429).json({message: "Daily limit reached. Try again tomorrow."});
         const githubHeaders = {
             "Accept": "application/vnd.github+json",
@@ -146,7 +146,7 @@ app.post("/api/repositories", async (req, res) => {
         }
 
         if (!repositoryChunks.length) return res.status(422).json({message: "No supported source files found."});
-        const indexId = createHash("sha256").update("v2:" + repoData.id + ":" + treeData.sha).digest("hex");
+        const indexId = createHash("sha256").update((process.env.GEMINI_API_KEY?.trim() ? "v2:" : "lexical1:") + repoData.id + ":" + treeData.sha).digest("hex");
         await collection(req.session.user.id, indexId).index(repositoryChunks);
 
         return res.status(200).json({
@@ -186,7 +186,6 @@ app.post("/api/chat", async (req, res) => {
                 typeof m.content !== "string" || m.content.length > 8000)) {
             return res.status(400).json({message: "Provide a valid question and repository index."});
         }
-        models();
         if (!await allow(req.session.user.id, "chat")) return res.status(429).json({message: "Daily question limit reached. Try again tomorrow."});
         const topChunks = await collection(req.session.user.id, indexId).search(question);
         if (!topChunks.length) return res.status(404).json({message: "Index unavailable. Analyze the repository again."});
@@ -194,8 +193,8 @@ app.post("/api/chat", async (req, res) => {
             .map(chunk => `FILE: ${chunk.path}\n\n${chunk.content}`)
             .join("\n\n--------------------------\n\n");
 
-        const conversation = history
-            .map(msg => `${msg.role.toUpperCase()}: ${msg.content}`)
+        const conversation = history.slice(-3)
+            .map(msg => `${msg.role.toUpperCase()}: ${msg.content.slice(0,800)}`)
             .join("\n\n");
 
         const prompt = `
@@ -232,6 +231,10 @@ Current Question:
 ${question}
 `;
 
+        if (!process.env.GEMINI_API_KEY?.trim()) {
+            const answer = process.env.GROQ_API_KEY?.trim() ? await groq(prompt, topChunks) : excerpts(topChunks);
+            return res.json({success:true, answer, chunks:topChunks.map(({path, score}) => ({path, score}))});
+        }
         const aiResponse = await gemini(client => client.generateContent({
             model: "gemini-flash-latest",
             config: {maxOutputTokens: 2048},
