@@ -2,6 +2,7 @@ require("dotenv").config({quiet:true, path: __dirname + "/.env"});
 const express = require("express");
 const {createHash} = require("node:crypto");
 const {groq, excerpts} = require("./free");
+const plainAnswer = require("./plainAnswer");
 const {gemini} = require("./Gemini");
 const {collection, allow} = require("./storage");
 const app = express();
@@ -200,7 +201,7 @@ app.post("/api/chat", async (req, res) => {
         const prompt = `
 You are RepoLens AI, an expert software engineer.
 
-Continue the conversation naturally.
+Write concise plain text in short paragraphs. Avoid Markdown headings, tables, bold, bullets, decorative symbols and inline backticks. Preserve necessary punctuation, file paths, identifiers and URLs. Only use fenced blocks for actual code.
 
 Use the previous conversation when it helps answer follow-up questions like:
 - explain more
@@ -233,7 +234,7 @@ ${question}
 
         if (!process.env.GEMINI_API_KEY?.trim()) {
             const answer = process.env.GROQ_API_KEY?.trim() ? await groq(prompt, topChunks) : excerpts(topChunks);
-            return res.json({success:true, answer, chunks:topChunks.map(({path, score}) => ({path, score}))});
+            return res.json({success:true, answer:plainAnswer(answer), chunks:topChunks.map(({path, score}) => ({path, score}))});
         }
         const aiResponse = await gemini(client => client.generateContent({
             model: "gemini-flash-latest",
@@ -243,7 +244,7 @@ ${question}
 
         return res.json({
             success: true,
-            answer: aiResponse?.text || excerpts(topChunks),
+            answer: plainAnswer(aiResponse?.text || excerpts(topChunks)),
             chunks: topChunks.map(({path, score}) => ({path, score}))
         });
     } catch (error) {

@@ -173,3 +173,11 @@ test("unconfigured preview offers a live link without granting access", async t 
         assert.equal((await fetch(base + endpoint,{method:"POST"})).status,503);
     }
 });
+
+test("plain text answers preserve code and paths", () => {
+    const plain = require("./plainAnswer");
+    assert.equal(plain("### **Architecture**\n- See **Backend/auth.js** and \x60/api/auth/github\x60"), "Architecture\nSee Backend/auth.js and /api/auth/github");
+    assert.equal(plain("| Layer | File |\n|---|---|\n| **UI** | frontend/app.js |"), "Layer — UI. File — frontend/app.js");
+    assert.equal(plain("~~~js\nconst x = a ** b;\n~~~"), "const x = a ** b;");
+    assert.equal(plain("Source search · raw\n# title"), "Source search · raw\n# title");
+});
