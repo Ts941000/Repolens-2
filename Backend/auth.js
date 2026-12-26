@@ -4,7 +4,8 @@ const cookieSession = require("cookie-session");
 module.exports = function auth(app) {
     const { GITHUB_CLIENT_ID: client_id, GITHUB_CLIENT_SECRET: client_secret,
         SESSION_SECRET: secret } = process.env;
-    const origin = (process.env.APP_URL || "").replace(/\/$/, "");
+    const productionOrigin = process.env.VERCEL_ENV === "production" ? "https://repolens-2.vercel.app" : "";
+    const origin = (process.env.APP_URL?.trim() || productionOrigin).replace(/\/$/, "");
     const local = !process.env.VERCEL && origin === "http://localhost:5000";
     const redirect_uri = origin + "/api/auth/github/callback";
     const lifetime = 8 * 3600_000;

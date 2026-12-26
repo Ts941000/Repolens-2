@@ -100,3 +100,20 @@ test("GitHub session, Gemini Developer API, Chroma isolation and logout", async 
     assert.equal((await (await call("chat",search)).json()).answer,"Groq answer");
 });
 
+
+test("production callback uses the canonical domain when APP_URL is absent", async t => {
+    delete process.env.APP_URL;
+    Object.assign(process.env, {VERCEL_ENV:"production", VERCEL:"1", SESSION_SECRET:"a".repeat(40),
+        GITHUB_CLIENT_ID:"test", GITHUB_CLIENT_SECRET:"dummy"});
+    const app = require("express")();
+    require("./auth")(app);
+    const server = app.listen(0);
+    t.after(() => server.close());
+    const response = await fetch("http://localhost:" + server.address().port + "/api/auth/github", {
+        redirect:"manual", headers:{"x-forwarded-proto":"https"}
+    });
+    assert.equal(response.status,302);
+    assert.equal(new URL(response.headers.get("location")).searchParams.get("redirect_uri"),
+        "https://repolens-2.vercel.app/api/auth/github/callback");
+    assert.match(response.headers.get("set-cookie"), /secure; httponly/i);
+});
