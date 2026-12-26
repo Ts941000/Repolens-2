@@ -9,18 +9,24 @@ try {
 for(const width of [320,375,768,1024,1440]){
 const p=await browser.newPage({viewport:{width,height:840}});
 p.setDefaultTimeout(4000);
-let logged=false, unavailable=true, analyses=0, questions=0;
+let preview=true, logged=false, unavailable=true, analyses=0, questions=0;
 const errors=[];
 p.on("pageerror",e=>errors.push(String(e)));
 await p.route("**/api/**",route=>{
 const path=route.request().url().split("/api/")[1];
 if(path==="auth/logout") logged=false;
+if(preview) return route.fulfill({json:{previewOnly:true}});
 if(unavailable) return route.fulfill({status:503,json:{message:"Retry"}})
 if(path==="repositories" && ++analyses===1) return route.fulfill({status:422,json:{message:"Empty repository"}});
 if(path==="chat" && ++questions===1) return route.fulfill({status:502,json:{message:"Retry chat"}});
 return route.fulfill({status:logged||path==="auth/logout"?200:401,json:path==="repositories"?{repository:{githubUrl:"https://github.com/example/test",fullName:"example/test",defaultBranch:"main"},chunks:2,documents:1,indexId:"i"}:path==="chat"?{answer:"Hello",chunks:[{path:"a #1.js"}]}:{login:"sample",id:1}})
 });
 await p.goto("http://localhost:"+server.address().port);
+await p.waitForSelector("#loginButton");
+assert.equal(await p.getAttribute("#loginButton","href"),"https://repolens-2.vercel.app/");
+assert.equal(await p.isVisible("#retry"),false);
+preview=false;
+await p.reload();
 await p.waitForSelector("#retry");
 unavailable=false;
 await p.click("#retry");

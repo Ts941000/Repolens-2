@@ -159,3 +159,17 @@ test("invalid deployment configuration fails closed without leaking credentials"
     assert.equal(r.headers.get("cache-control"),"no-store");
     assert.doesNotMatch(await r.text(),/dummy|SESSION_SECRET/);
 });
+
+test("unconfigured preview offers a live link without granting access", async t => {
+    process.env.VERCEL_ENV = "preview";
+    delete process.env.SESSION_SECRET;
+    const app = require("express")();
+    require("./auth")(app);
+    const server = app.listen(0);
+    t.after(() => server.close());
+    const base = "http://localhost:" + server.address().port + "/api/";
+    assert.deepEqual(await (await fetch(base + "auth/me")).json(), {previewOnly:true});
+    for (const endpoint of ["chat","repositories"]) {
+        assert.equal((await fetch(base + endpoint,{method:"POST"})).status,503);
+    }
+});

@@ -6,6 +6,11 @@ module.exports = function auth(app) {
         SESSION_SECRET: secret } = process.env;
     const {origin, local, errors} = require("./config")(process.env);
     if (errors.length) {
+        if (process.env.VERCEL_ENV === "preview") {
+            // Production cookies and OAuth credentials stay on the production origin.
+            app.get("/api/auth/me", (req, res) => res.set("Cache-Control","no-store")
+                .json({previewOnly:true}));
+        }
         console.error("Missing or invalid RepoLens configuration:", errors.join(", "));
         app.use("/api", (req, res) => res.set("Cache-Control","no-store").status(503)
             .json({message:"Service configuration incomplete. Please contact the site owner."}));

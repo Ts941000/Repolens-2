@@ -55,6 +55,14 @@ function choices(id, names) {
 
 async function start() {
     const user = await api("auth/me");
+    if (user?.previewOnly === true) {
+        const link = el("loginButton");
+        link.href = "https://repolens-2.vercel.app/";
+        link.textContent = "Open live RepoLens →";
+        link.hidden = false;
+        el("status").textContent = "This is a preview. Sign in and analyze repositories on the live site.";
+        return;
+    }
     if (!user) {
         el("loginButton").hidden = false;
         el("status").textContent = location.search.includes("login=failed")
